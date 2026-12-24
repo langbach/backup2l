@@ -91,6 +91,17 @@ expect_status 0
 run --backup 1      # no new files
 expect_status 0
 
+# tar prints special characters as escape sequences.
+new_case special-names
+for name in $'tab\there' $'Icon\r' $'bell\a\b\f\v' $'octal\001\177' 'back\slash' $'back\\\ttab' \
+            'end\' 'question?' 'bl ank' $'\303\246\303\270'; do
+    printf 'x\n' > "$source_dir/$name"
+done
+run --backup 0
+expect_status 0
+LC_ALL=C run --backup 0
+expect_status 0
+
 
 # Failed steps.
 new_case full-disk
