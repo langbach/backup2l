@@ -453,7 +453,8 @@ unlock_backup_volume ()
 umount_dev ()
 {
     # The normal path also calls this function. Run cleanup only once.
-    trap '' INT TERM
+    # The output may be a broken pipe. A message must not end the cleanup.
+    trap '' INT TERM PIPE
     trap - EXIT
 
     local MAY_UNMOUNT=0
