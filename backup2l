@@ -666,16 +666,18 @@ sort_file_list ()
 
 
 collect_backup_inventory () (
-    # A failed find or sort must abort before old backups are removed.
+    # Return status: 0 = complete, 1 = usable, but some paths are missing,
+    #                2 = unusable, abort before old backups are removed.
     set -o pipefail
     if [[ "$TIME_ZONE" != "" ]]; then export TZ="$TIME_ZONE"; else unset TZ; fi
 
     local VOLUME_PATTERN
-    VOLUME_PATTERN=$(printf '%s' "$VOLNAME" | sed 's/[][\\*?]/\\&/g') || return 1
+    local RESULT=0
+    VOLUME_PATTERN=$(printf '%s' "$VOLNAME" | sed 's/[][\\*?]/\\&/g') || return 2
 
     # Ignore archive sets of this volume when the destination is inside a
     # source tree. Retention can remove or rename them after this scan.
-    if ! find "${SRCLIST[@]}" \
+    find "${SRCLIST[@]}" \
         \( -name "$VOLUME_PATTERN.[0-9]*.*" -exec "$BASH" -c '
             parent=${1%/*}
             if [[ "$parent" == "$1" ]]; then parent=.; fi
@@ -687,28 +689,39 @@ collect_backup_inventory () (
             [[ "$bid" =~ ^[0-9]+$ && -f "$2.$bid.list.gz" ]]
         ' bash {} "$VOLNAME" \; -prune \) \
         -o \( \( "${SKIPCOND[@]}" \) \
-        \( -path $'*\n*' -fprint0 "$TMP.newline" \
+        \( -path $'*\n*' \
            -o -type d -fprintf "$TMP.skipped.dirs" "$FORMAT/\n" \
            -o -fprintf "$TMP.skipped.files" "$FORMAT\n" \) \) \
-        -o \( -path $'*\n*' -fprint0 "$TMP.newline" \
+        -o \( -path $'*\n*' -fprint0 "$TMP.newline" -prune \
               -o -not -type d -printf "$FORMAT\n" -o -printf "$FORMAT/\n" \) \
         | sort_file_list > "$TMP.list"
-    then
-        echo "ERROR: Could not collect the source inventory." >&2
-        return 1
-    fi
+    local STATUS=("${PIPESTATUS[@]}")
 
+    # The catalog is line-based and cannot hold these paths.
     if [[ -s "$TMP.newline" ]]; then
         local BAD_PATH
-        IFS= read -r -d '' BAD_PATH < "$TMP.newline"
-        printf 'ERROR: Source path contains a newline: %q\n' "$BAD_PATH" >&2
-        return 1
+        while IFS= read -r -d '' BAD_PATH; do
+            printf 'WARNING: Source path contains a newline and is left out: %q\n' "$BAD_PATH" >&2
+        done < "$TMP.newline"
+        RESULT=1
+    fi
+
+    # find returns 1 for ordinary errors, e. g. if a file has disappeared or a
+    # directory is unreadable. Then the rest of the list can still be used.
+    if [[ ${STATUS[0]} -gt 1 || ${STATUS[1]} -ne 0 || ! -s "$TMP.list" ]]; then
+        echo "ERROR: Could not collect the source inventory." >&2
+        return 2
+    fi
+    if [[ ${STATUS[0]} -ne 0 ]]; then
+        echo "WARNING: Some source paths could not be read and may be missing in the backup." >&2
+        RESULT=1
     fi
 
     if ! cat "$TMP.skipped.dirs" "$TMP.skipped.files" | sort_file_list > "$TMP.skipped"; then
         echo "ERROR: Could not collect the skipped paths." >&2
-        return 1
+        return 2
     fi
+    return $RESULT
 )
 
 
@@ -764,10 +777,11 @@ show_backup_estimates ()
     mount_dev
     cd $BACKUP_DIR
     rm -fr $TMP.*
-    if collect_backup_inventory; then
+    collect_backup_inventory
+    local INVENTORY_STATUS=$?
+    if [[ $INVENTORY_STATUS -ne 0 ]]; then EXIT_STATUS=1; fi
+    if [[ $INVENTORY_STATUS -le 1 ]]; then
         prepare_backup "Estimating" $1
-    else
-        EXIT_STATUS=1
     fi
     rm -f $TMP.*
 }
@@ -846,9 +860,11 @@ do_backup ()
     cd $BACKUP_DIR
     rm -fr $TMP.*
 
-    if ! collect_backup_inventory; then
+    collect_backup_inventory
+    local INVENTORY_STATUS=$?
+    if [[ $INVENTORY_STATUS -ne 0 ]]; then EXIT_STATUS=1; fi
+    if [[ $INVENTORY_STATUS -gt 1 ]]; then
         rm -f $TMP.*
-        EXIT_STATUS=1
         run_post_backup || :
         return
     fi
