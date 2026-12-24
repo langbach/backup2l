@@ -262,9 +262,11 @@ if the backup takes somewhat longer. The status output is e\-mailed to root by t
 Normal completion.
 .TP
 .B 1
-The table-of-contents check found files missing from the newly created archive.
+The table-of-contents check found files missing from the newly created archive,
+or a step in creating or storing the files of the backup failed, for example because
+the backup disk is full.
 This applies to \fB\-\-backup\fP and to automatic backups.
-Details are recorded in the backup's \fB.error.gz\fP file.
+Details are printed and, if possible, recorded in the backup's \fB.error.gz\fP file.
 .TP
 .B 3
 The operation was aborted, for example because of a configuration, lock, mount or missing tool error.

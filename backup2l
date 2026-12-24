@@ -84,6 +84,14 @@ require_tools ()
 }
 
 
+report_failure ()
+{
+    # Report a failed step and let the operation continue; the exit status will be 1.
+    echo "ERROR: $1" >&2
+    EXIT_STATUS=1
+}
+
+
 get_bid_of_name ()
 {
     local SUFFIX=${1#$VOLNAME.}
@@ -496,8 +504,9 @@ create_check ()
     fi
     echo "Creating check file for <$VOLNAME.$BID>..."
     rm -f $VOLNAME.$BID.check
-    md5sum `find . -follow -path "*/$VOLNAME.$BID.*" -type f` $BASE_FILE > $TMP.check
-    mv $TMP.check $VOLNAME.$BID.check
+    md5sum `find . -follow -path "*/$VOLNAME.$BID.*" -type f` $BASE_FILE < /dev/null > $TMP.check &&
+        mv $TMP.check $VOLNAME.$BID.check ||
+        report_failure "Could not create the check file."
 }
 
 
@@ -695,21 +704,25 @@ prepare_backup ()
     set +f
     if [ $LEVEL != 0 ]; then
         gunzip -c $VOLNAME.$BASE_BID.list.gz | sort -k 6 | diff - $TMP.list > $TMP.diff
+        [ $? -le 1 ] || report_failure "Could not compare the file lists."
           # WORKAROUND: 'sort -k 6' can be removed if sort uses the same options for every user,
           #             which seems to be not the case!!
         if [[ $(( `grep -a "^<" $TMP.diff | tail -n 1 | sed 's# /.*##' | wc -w` )) == 5 ]]; then
             echo "  file '$VOLNAME.$BASE_BID.list.gz' has an old format - using compatibility mode"
             sed 's#[0-9]*\.[0-9 ]* /#- /#' < $TMP.list > $TMP.list.old
             gunzip -c $VOLNAME.$BASE_BID.list.gz | sort -k 5 | diff - $TMP.list.old > $TMP.diff
+            [ $? -le 1 ] || report_failure "Could not compare the file lists."
         fi
-        grep -a "^<" $TMP.diff | sed 's/^< //' > $TMP.obsolete
-        grep -a "^>" $TMP.diff | sed 's/^> //' > $TMP.new
+        grep -a "^<" $TMP.diff | sed 's/^< //' > $TMP.obsolete &&
+            grep -a "^>" $TMP.diff | sed 's/^> //' > $TMP.new ||
+            report_failure "Could not write the file lists."
     else
         # by convention, the *.new and *.obsolete files always exist, although redundant for level-0 backups
-        do_symlink $TMP.list $TMP.new
-        touch $TMP.obsolete
+        do_symlink $TMP.list $TMP.new && touch $TMP.obsolete ||
+            report_failure "Could not write the file lists."
     fi
     eval "$FILTER_NAME" < $TMP.new | grep -av "/$" > $TMP.files   # extract real files
+    [ $? -le 1 -a -s $TMP.list ] || report_failure "Could not write the file lists."
 
     # Print statistics...
     echo " " `wc -l < $TMP.files` / `grep -av '/$' $TMP.list | wc -l` "file(s)," \
@@ -817,12 +830,26 @@ do_backup ()
     echo
     echo "Creating archive using '"$CREATE_DRIVER"'..."
     ARCH_SUFFIX=`$CREATE_DRIVER -suffix`
-    $CREATE_DRIVER -create $NEW_BID $TMP.$ARCH_SUFFIX $TMP.files 2>&1 | tee $TMP.error | sed 's/^/  /'
+    ( set -o pipefail; $CREATE_DRIVER -create $NEW_BID $TMP.$ARCH_SUFFIX $TMP.files ) 2>&1 | tee $TMP.error | sed 's/^/  /'
+    STATUS=(${PIPESTATUS[*]})
+        # Status 1 is not an error: tar returns it if a file has changed while being read,
+        # and the 'grep -v' in the drivers if there are no messages.
+    if [[ ${STATUS[0]} -gt 1 || ${STATUS[1]} -ne 0 ]]; then
+        report_failure "Could not create the archive file."
+    fi
     if [ "$ARCH_SUFFIX" != "" ]; then
         echo "Checking TOC of archive file (< real file, > archive entry)..."
-        $CREATE_DRIVER -toc $NEW_BID $TMP.$ARCH_SUFFIX | eval "$FILTER_UNIFY_NAME" > $TMP.toc
+        ( set -o pipefail; $CREATE_DRIVER -toc $NEW_BID $TMP.$ARCH_SUFFIX ) | eval "$FILTER_UNIFY_NAME" > $TMP.toc
+        STATUS=(${PIPESTATUS[*]})
+        if [[ ${STATUS[0]} -ne 0 || ${STATUS[1]} -ne 0 ]]; then
+            report_failure "Could not read the archive file."
+        fi
         eval "$FILTER_UNIFY_NAME" < $TMP.files | diff - $TMP.toc \
             | tee -a $TMP.error $TMP.toc.diff | sed 's/^/  /'
+        STATUS=(${PIPESTATUS[*]})
+        if [[ ${STATUS[0]} -ne 0 || ${STATUS[1]} -gt 1 || ${STATUS[2]} -ne 0 ]]; then
+            report_failure "Could not check the TOC of the archive file."
+        fi
         # Check the TOC diff separately from driver diagnostics.
         if grep -aq '^< ' $TMP.toc.diff; then
             EXIT_STATUS=1
@@ -830,19 +857,19 @@ do_backup ()
     fi
 
     # Move files in place...
-    gzip -9 $TMP.list $TMP.skipped $TMP.obsolete $TMP.error
+    gzip -9 $TMP.list $TMP.skipped $TMP.obsolete $TMP.error || report_failure "Could not compress the file lists."
     if [ $LEVEL != 0 ]; then
-        gzip -9 $TMP.new
+        gzip -9 $TMP.new || report_failure "Could not compress the file lists."
     else
         rm -f $TMP.new
             # Here we don't use the do_symlink function because we need to copy or
             # symlink different files, depending on wether we copy or symlink
         ln -s $VOLNAME.$NEW_BID.list.gz $TMP.new.gz &> /dev/null ||
-        cp -af $TMP.list.gz $TMP.new.gz
+        cp -af $TMP.list.gz $TMP.new.gz || report_failure "Could not write the file lists."
     fi
     for SUFFIX in skipped.gz new.gz obsolete.gz error.gz $ARCH_SUFFIX list.gz ; do
         # *.list.gz has to be the last for transaction safety
-        mv $TMP.$SUFFIX $VOLNAME.$NEW_BID.$SUFFIX
+        mv $TMP.$SUFFIX $VOLNAME.$NEW_BID.$SUFFIX || report_failure "Could not store '$VOLNAME.$NEW_BID.$SUFFIX'."
     done
 
     # Create check file if requested...
