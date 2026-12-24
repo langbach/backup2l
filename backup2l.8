@@ -265,6 +265,7 @@ Normal completion.
 The table-of-contents check found files missing from the newly created archive,
 or a step in creating or storing the files of the backup failed, for example because
 the backup disk is full.
+Sockets, which \fBtar(1)\fP does not archive, are not counted as missing.
 This applies to \fB\-\-backup\fP and to automatic backups.
 Details are printed and, if possible, recorded in the backup's \fB.error.gz\fP file.
 .TP

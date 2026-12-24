@@ -102,6 +102,45 @@ expect_status 0
 LC_ALL=C run --backup 0
 expect_status 0
 
+# tar does not archive sockets.
+make_socket () {
+    python3 -c 'import os, socket, sys; os.chdir(sys.argv[1]); socket.socket(socket.AF_UNIX).bind(sys.argv[2])' \
+        "$source_dir" "$1"
+}
+new_case socket
+make_socket 'my socket'
+make_socket $'tab\tsocket'
+run --backup 0
+expect_status 0
+
+# The socket disappears after tar has skipped it.
+new_case vanishing-socket
+make_socket socket
+cat > "$work/bin/tar" <<TOOL
+#!/bin/bash
+$(type -P tar) "\$@"
+status=\$?
+rm -f "$source_dir/socket"
+exit \$status
+TOOL
+chmod +x "$work/bin/tar"
+run --backup 0
+expect_status 0
+[[ ! -e "$source_dir/socket" ]] || fail "the socket still exists"
+
+# If it disappears earlier, tar fails to read it like any other vanished file.
+new_case vanished-socket
+make_socket socket
+cat > "$work/bin/tar" <<TOOL
+#!/bin/bash
+rm -f "$source_dir/socket"
+exec $(type -P tar) "\$@"
+TOOL
+chmod +x "$work/bin/tar"
+run --backup 0
+expect_status 1
+grep -q 'socket: Cannot stat' "$work/log" || fail "tar has not reported the socket"
+
 
 # Failed steps.
 new_case full-disk
@@ -151,6 +190,33 @@ new_case missing-file
 cat > "$work/bin/tar" <<TOOL
 #!/bin/bash
 if [[ "\$1" == tzf ]]; then exec $(type -P tar) "\$@" --exclude=control.txt; fi
+exec $(type -P tar) "\$@"
+TOOL
+chmod +x "$work/bin/tar"
+run --backup 0
+expect_status 1
+
+# A socket must not hide a missing file, even if both names look the same in the TOC check.
+new_case missing-file-and-socket
+make_socket $'control\ttxt'
+printf 'x\n' > "$source_dir/control"$'\r'"txt"
+cat > "$work/bin/tar" <<TOOL
+#!/bin/bash
+if [[ "\$1" == tzf ]]; then $(type -P tar) "\$@" | grep -v 'control.rtxt'; exit; fi
+exec $(type -P tar) "\$@"
+TOOL
+chmod +x "$work/bin/tar"
+run --backup 0
+expect_status 1
+
+# A socket takes the place of a file while the archive is created.
+new_case file-becomes-socket
+cat > "$work/bin/tar" <<TOOL
+#!/bin/bash
+if [[ "\$1" == czf ]]; then
+    rm "$source_dir/control.txt"
+    python3 -c 'import os, socket; os.chdir("$source_dir"); socket.socket(socket.AF_UNIX).bind("control.txt")'
+fi
 exec $(type -P tar) "\$@"
 TOOL
 chmod +x "$work/bin/tar"

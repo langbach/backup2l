@@ -830,6 +830,8 @@ do_backup ()
     echo
     echo "Creating archive using '"$CREATE_DRIVER"'..."
     ARCH_SUFFIX=`$CREATE_DRIVER -suffix`
+    # Find the sockets now, because they may have disappeared when the TOC is checked.
+    xargs -r -d '\n' sh -c 'find "$@" -prune -type s -print' sh < $TMP.files > $TMP.sockets 2>/dev/null
     ( set -o pipefail; $CREATE_DRIVER -create $NEW_BID $TMP.$ARCH_SUFFIX $TMP.files ) 2>&1 | tee $TMP.error | sed 's/^/  /'
     STATUS=(${PIPESTATUS[*]})
         # Status 1 is not an error: tar returns it if a file has changed while being read,
@@ -845,12 +847,14 @@ do_backup ()
             report_failure "Could not read the archive file."
         fi
         eval "$FILTER_UNIFY_NAME" < $TMP.files | diff - $TMP.toc \
-            | tee -a $TMP.error $TMP.toc.diff | sed 's/^/  /'
+            | tee -a $TMP.error | sed 's/^/  /'
+        [ ${PIPESTATUS[2]} -eq 0 ] || report_failure "Could not record the errors."
+        # Check the TOC separately from driver diagnostics, and without sockets, which tar does not archive.
+        LC_ALL=C grep -avxFf $TMP.sockets $TMP.files | eval "$FILTER_UNIFY_NAME" | diff - $TMP.toc > $TMP.toc.diff
         STATUS=(${PIPESTATUS[*]})
-        if [[ ${STATUS[0]} -ne 0 || ${STATUS[1]} -gt 1 || ${STATUS[2]} -ne 0 ]]; then
+        if [[ ${STATUS[0]} -gt 1 || ${STATUS[1]} -ne 0 || ${STATUS[2]} -gt 1 ]]; then
             report_failure "Could not check the TOC of the archive file."
         fi
-        # Check the TOC diff separately from driver diagnostics.
         if grep -aq '^< ' $TMP.toc.diff; then
             EXIT_STATUS=1
         fi
