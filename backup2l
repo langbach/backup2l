@@ -323,8 +323,8 @@ VOL_IS_LOCKED=0       # did we acquire the volume lock?
 LOCK_ATTEMPTED=0      # may the lock file already contain our PID?
 MOUNT_SIGNAL_STATUS=0
 CLEANUP_FD=1
-VOLUME_PIN_PID=
 VOLUME_PIN_INPUT=
+VOLUME_PIN_OUTPUT=
 
 
 lock_owner_is_running ()
@@ -337,6 +337,7 @@ lock_owner_is_running ()
 pin_backup_directory ()
 {
     local READY
+    local PIN_PID
 
     # A separate shell keeps its working directory on the mount. The
     # coprocess pipe is not inherited by archive commands or backup hooks.
@@ -348,19 +349,24 @@ pin_backup_directory ()
             printf '%s\n' unavailable
         fi
         IFS= read -r UNUSED || :
+        cd / && printf '%s\n' released
     }
-    VOLUME_PIN_PID=${BACKUP_PIN_PID-}
+    PIN_PID=${BACKUP_PIN_PID-}
     VOLUME_PIN_INPUT=${BACKUP_PIN[1]-}
-    [[ -n "$VOLUME_PIN_PID" && -n "$VOLUME_PIN_INPUT" ]] &&
-        IFS= read -r READY <&"${BACKUP_PIN[0]}" && [[ "$READY" == ready ]]
+    VOLUME_PIN_OUTPUT=${BACKUP_PIN[0]-}
+    # Remove the coprocess from the job list. Otherwise, a 'wait' without
+    # arguments in a backup hook would never return.
+    [[ -n "$PIN_PID" && -n "$VOLUME_PIN_INPUT" ]] && disown "$PIN_PID" &&
+        IFS= read -r READY <&"$VOLUME_PIN_OUTPUT" && [[ "$READY" == ready ]]
 }
 
 
 release_backup_directory ()
 {
     if [[ -n "$VOLUME_PIN_INPUT" ]]; then
+        # Wait until the coprocess has left the directory.
         exec {VOLUME_PIN_INPUT}>&-
-        wait "$VOLUME_PIN_PID" 2>/dev/null || :
+        IFS= read -r UNUSED <&"$VOLUME_PIN_OUTPUT" || :
     fi
 }
 
